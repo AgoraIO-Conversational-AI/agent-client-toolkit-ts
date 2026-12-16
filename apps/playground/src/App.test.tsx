@@ -216,6 +216,50 @@ describe('Playground session controls', () => {
     expect(screen.getByText(/Image rejected by agent/).textContent).toContain('1001');
   });
 
+  it('sends a selected image file as raw base64 and clears the URL', async () => {
+    await connect();
+    fireEvent.click(screen.getByRole('button', { name: 'Image', exact: true }));
+    const url = screen.getByRole('textbox', { name: 'Image URL' }) as HTMLInputElement;
+    fireEvent.change(url, { target: { value: 'https://example.com/image.png' } });
+    fireEvent.change(screen.getByLabelText('Or choose an image file'), {
+      target: {
+        files: [new File([new Uint8Array([137, 80, 78, 71])], 'sample.png', { type: 'image/png' })],
+      },
+    });
+    expect(url.value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+
+    await screen.findByText(/Message submitted to RTM/);
+    expect(mocks.ai.chat).toHaveBeenCalledOnce();
+    expect(mocks.ai.chat).toHaveBeenCalledWith('456', {
+      messageType: 'image',
+      uuid: expect.any(String),
+      base64: 'iVBORw==',
+    });
+  });
+
+  it('displays an error without submitting an unsupported image file', async () => {
+    await connect();
+    fireEvent.click(screen.getByRole('button', { name: 'Image', exact: true }));
+    fireEvent.change(screen.getByLabelText('Or choose an image file'), {
+      target: { files: [new File(['text'], 'sample.txt', { type: 'text/plain' })] },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+
+    await screen.findByText(/Choose a non-empty JPEG, PNG, or WebP image/);
+    expect(mocks.ai.chat).not.toHaveBeenCalled();
+    const url = screen.getByRole('textbox', { name: 'Image URL' });
+    fireEvent.change(url, { target: { value: 'https://example.com/image.png' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send', exact: true }));
+    await waitFor(() =>
+      expect(mocks.ai.chat).toHaveBeenCalledWith('456', {
+        messageType: 'image',
+        uuid: expect.any(String),
+        url: 'https://example.com/image.png',
+      })
+    );
+  });
+
   it('shows message receipts with their Agent and turn details', async () => {
     await connect();
     act(() => {

@@ -692,6 +692,16 @@ textarea {
   height: 42px;
 }
 
+.image-file-picker {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.control-panel .image-file-picker input {
+  height: auto;
+}
+
 .control-panel textarea {
   height: 118px;
   min-height: 118px;

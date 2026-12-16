@@ -20,6 +20,17 @@ Migration notes for each release should link to the matching section in [MIGRATI
   `AGENT_STATE_CHANGED` remains supported and emitted; React `agentState` APIs
   remain the aggregate compatibility surface.
 
+## [v2.11.1]
+
+### Fixed
+
+- Emit image receipts for `turn_id: 0` and recognize images when
+  `resource_type` is inside the `message.info` payload's `message` JSON (TEN-9609).
+
+### Upgrade notes
+
+- Migration guide: see [MIGRATION.md#2110---2111](./MIGRATION.md#2110---2111).
+
 ## [v2.11.0] - 2026-11-24
 
 ### Fixed
