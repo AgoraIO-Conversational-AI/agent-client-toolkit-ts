@@ -475,10 +475,10 @@ export class CovSubRenderController {
   protected handleMessageInfo(uid: string, message: Record<string, unknown>) {
     try {
       const messageStr = (message?.message as string) || '';
-      const messageObj = JSON.parse(messageStr);
+      const messageObj = JSON.parse(messageStr) as { resource_type?: unknown } | null;
       const moduleType = message?.module as ModuleType;
-      const turnId = message?.turn_id as number;
-      if (!messageStr || !messageObj || !moduleType || !turnId) {
+      const turnId = message?.turn_id;
+      if (!messageStr || !messageObj || !moduleType || typeof turnId !== 'number') {
         this.callMessagePrint(
           ELoggerType.error,
           'handleMessageInfo',
@@ -487,8 +487,11 @@ export class CovSubRenderController {
         );
         return;
       }
+      const resourceType =
+        message?.resource_type ??
+        (moduleType === ModuleType.CONTEXT ? messageObj.resource_type : undefined);
       const messageType =
-        message?.resource_type === 'picture' ? ChatMessageType.IMAGE : ChatMessageType.UNKNOWN;
+        resourceType === 'picture' ? ChatMessageType.IMAGE : ChatMessageType.UNKNOWN;
       this.onMessageReceipt?.(uid, {
         moduleType,
         messageType,

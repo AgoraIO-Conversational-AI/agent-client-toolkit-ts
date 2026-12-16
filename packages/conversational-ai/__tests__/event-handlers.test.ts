@@ -1,7 +1,13 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { AgoraVoiceAI } from '../../../src/core/conversational-ai';
 import { AgoraVoiceAIEvents } from '../../../src/core/events';
-import { MessageType, ModuleType, RTCEventType, RTMEventType } from '../../../src/core/types';
+import {
+  ChatMessageType,
+  MessageType,
+  ModuleType,
+  RTCEventType,
+  RTMEventType,
+} from '../../../src/core/types';
 import { createMockRTCClient, createMockRTMClient } from './helpers/mocks';
 
 describe('AgoraVoiceAI event handlers', () => {
@@ -440,6 +446,186 @@ describe('AgoraVoiceAI event handlers', () => {
       name: 'first_token_latency',
       value: 321,
       timestamp: 1710000000123,
+    });
+  });
+
+  describe('message receipts', () => {
+    const imageMessage = JSON.stringify({ resource_type: 'picture', uuid: 'img-123' });
+    const imageInfo = {
+      object: MessageType.MESSAGE_INFO,
+      module: ModuleType.CONTEXT,
+      turn_id: 0,
+      message: imageMessage,
+    };
+
+    async function setupMessageHandlers() {
+      const rtc = createMockRTCClient();
+      const rtm = createMockRTMClient();
+      const ai = await AgoraVoiceAI.init({ rtcEngine: rtc as never, rtmEngine: rtm as never });
+      const receipt = vi.fn();
+      ai.on(AgoraVoiceAIEvents.MESSAGE_RECEIPT_UPDATED, receipt);
+      ai.subscribeMessage('test-ch');
+
+      function emitRtm(payload: object) {
+        rtm.__emit(RTMEventType.MESSAGE, {
+          publisher: 'agent-uid',
+          message: JSON.stringify(payload),
+        });
+      }
+
+      return { ai, rtc, receipt, emitRtm };
+    }
+
+    it.each([
+      { name: 'nested resource type with turn 0', payload: imageInfo, turnId: 0 },
+      {
+        name: 'legacy top-level resource type with turn 0',
+        payload: { ...imageInfo, resource_type: 'picture', message: '{"uuid":"img-123"}' },
+        turnId: 0,
+      },
+      {
+        name: 'nested resource type with a positive turn ID',
+        payload: { ...imageInfo, turn_id: 1 },
+        turnId: 1,
+      },
+      {
+        name: 'legacy top-level resource type with a positive turn ID',
+        payload: {
+          ...imageInfo,
+          resource_type: 'picture',
+          turn_id: 1,
+          message: '{"uuid":"img-123"}',
+        },
+        turnId: 1,
+      },
+    ])('emits the full RTM image receipt for $name', async ({ payload, turnId }) => {
+      const { receipt, emitRtm } = await setupMessageHandlers();
+
+      emitRtm(payload);
+
+      expect(receipt).toHaveBeenCalledOnce();
+      expect(receipt).toHaveBeenCalledWith('agent-uid', {
+        moduleType: ModuleType.CONTEXT,
+        messageType: ChatMessageType.IMAGE,
+        message: payload.message,
+        turnId,
+      });
+    });
+
+    it('emits an image receipt for turn 0 received through a chunked RTC message', async () => {
+      const { rtc, receipt } = await setupMessageHandlers();
+      const base64 = btoa(JSON.stringify(imageInfo));
+      const midpoint = Math.ceil(base64.length / 2);
+      const encoder = new TextEncoder();
+      const first = encoder.encode(`receipt-id|1|2|${base64.slice(0, midpoint)}`);
+      const second = encoder.encode(`receipt-id|2|2|${base64.slice(midpoint)}`);
+
+      rtc.__emit(RTCEventType.STREAM_MESSAGE, 'agent-uid', first);
+      expect(receipt).not.toHaveBeenCalled();
+      rtc.__emit(RTCEventType.STREAM_MESSAGE, 'agent-uid', second);
+
+      expect(receipt).toHaveBeenCalledOnce();
+      expect(receipt).toHaveBeenCalledWith('agent-uid', {
+        moduleType: ModuleType.CONTEXT,
+        messageType: ChatMessageType.IMAGE,
+        message: imageMessage,
+        turnId: 0,
+      });
+    });
+
+    it.each([
+      { name: 'missing turn ID', override: { turn_id: undefined } },
+      { name: 'null turn ID', override: { turn_id: null } },
+      { name: 'empty turn ID', override: { turn_id: '' } },
+      { name: 'false turn ID', override: { turn_id: false } },
+      { name: 'string turn ID', override: { turn_id: '0' } },
+      { name: 'missing module', override: { module: undefined } },
+      { name: 'missing message', override: { message: undefined } },
+      { name: 'malformed JSON', override: { message: '{' } },
+      { name: 'null JSON', override: { message: 'null' } },
+    ])('ignores a receipt with $name', async ({ override }) => {
+      const { receipt, emitRtm } = await setupMessageHandlers();
+
+      emitRtm({ ...imageInfo, ...override });
+
+      expect(receipt).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      {
+        name: 'another context resource',
+        module: ModuleType.CONTEXT,
+        message: '{"resource_type":"x"}',
+      },
+      { name: 'a different module', module: ModuleType.ASR, message: '{"result":"ok"}' },
+    ])('emits an unknown receipt at turn 0 for $name', async ({ module, message }) => {
+      const { receipt, emitRtm } = await setupMessageHandlers();
+
+      emitRtm({ ...imageInfo, module, message });
+
+      expect(receipt).toHaveBeenCalledOnce();
+      expect(receipt).toHaveBeenCalledWith('agent-uid', {
+        moduleType: module,
+        messageType: ChatMessageType.UNKNOWN,
+        message,
+        turnId: 0,
+      });
+    });
+
+    it('keeps the top-level resource type authoritative for a legacy nonzero receipt', async () => {
+      const { receipt, emitRtm } = await setupMessageHandlers();
+
+      emitRtm({ ...imageInfo, turn_id: 1, resource_type: 'unknown' });
+
+      expect(receipt).toHaveBeenCalledOnce();
+      expect(receipt).toHaveBeenCalledWith('agent-uid', {
+        moduleType: ModuleType.CONTEXT,
+        messageType: ChatMessageType.UNKNOWN,
+        message: imageMessage,
+        turnId: 1,
+      });
+    });
+
+    it('keeps consecutive picture UUIDs separate from the greeting transcript and turn completion', async () => {
+      const { ai, receipt, emitRtm } = await setupMessageHandlers();
+      const transcript = vi.fn();
+      const turnFinished = vi.fn();
+      ai.on(AgoraVoiceAIEvents.TRANSCRIPT_UPDATED, transcript);
+      ai.on(AgoraVoiceAIEvents.AGENT_TURN_FINISHED, turnFinished);
+      const secondImage = JSON.stringify({ resource_type: 'picture', uuid: 'img-456' });
+
+      emitRtm(imageInfo);
+      emitRtm({ ...imageInfo, message: secondImage });
+
+      expect(transcript).not.toHaveBeenCalled();
+      expect(turnFinished).not.toHaveBeenCalled();
+
+      emitRtm({
+        object: MessageType.AGENT_TRANSCRIPTION,
+        turn_id: 0,
+        stream_id: 1,
+        text: 'Hello!',
+        words: null,
+        turn_status: 'end',
+      });
+      emitRtm({
+        event_type: MessageType.TURN_FINISHED,
+        payload: { turn_id: 0, agent_id: 'agent-runtime-id' },
+      });
+
+      expect(receipt.mock.calls.map(([, value]) => [value.turnId, value.message])).toEqual([
+        [0, imageMessage],
+        [0, secondImage],
+      ]);
+      expect(transcript).toHaveBeenCalledOnce();
+      expect(transcript).toHaveBeenCalledWith([
+        expect.objectContaining({ turn_id: 0, text: 'Hello!' }),
+      ]);
+      expect(turnFinished).toHaveBeenCalledOnce();
+      expect(turnFinished).toHaveBeenCalledWith(
+        'agent-uid',
+        expect.objectContaining({ turnId: 0 })
+      );
     });
   });
 
