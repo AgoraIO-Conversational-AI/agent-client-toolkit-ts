@@ -98,3 +98,12 @@ pnpm build
 Frontend API tests mock the FastAPI boundary. Server tests mock the Agent SDK
 session boundary and do not call Agora cloud services. A real voice round trip
 still requires valid Agora credentials and browser microphone permission.
+
+## Image receipt check
+
+Start an Agent, then select **Controls → Image**. Paste a public image URL or
+choose a local JPEG, PNG, or WebP file, and click **Send**. The event log reports
+RTM submission with the image UUID. After the Agent processes the image, check
+that the receipt has the same UUID, `moduleType: "context"`, and
+`messageType: "image"`. An image sent before the first user turn can have
+`turnId: 0`.

@@ -32,6 +32,7 @@ import {
   type DemoConfig,
   type TurnDetectionMode,
 } from './demo-api';
+import { encodeImageFile, IMAGE_FILE_TYPES } from './image-file';
 import { getTranscriptScrollKey, scrollElementToBottom } from './transcript-scroll';
 import demoPackageRaw from '../package.json?raw';
 import toolkitPackageRaw from '../../../packages/conversational-ai/package.json?raw';
@@ -58,6 +59,7 @@ type MessageApiOptions = {
   onThinkingAction: ThinkThinkingAction;
   onSpeakingAction: ThinkSpeakingAction;
   metadata?: Record<string, string>;
+  imageFile?: File;
 };
 type AgentActivityState = {
   listening: boolean | null;
@@ -629,7 +631,7 @@ function ManualControls({
   chatInput: string;
   onChatModeChange?: (mode: ChatMode) => void;
   onChatInputChange?: (value: string) => void;
-  onSendChat?: (options: MessageApiOptions) => void;
+  onSendChat?: (options: MessageApiOptions) => Promise<void>;
   onInterrupt?: () => void;
   onManualSOS?: () => void;
   onManualEOS?: () => void;
@@ -642,8 +644,16 @@ function ManualControls({
   const [isMetadataEnabled, setMetadataEnabled] = useState(false);
   const [metadataKey, setMetadataKey] = useState('source');
   const [metadataValue, setMetadataValue] = useState('playground');
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [sendingImage, setSendingImage] = useState(false);
+  const imageFileInput = useRef<HTMLInputElement>(null);
   const connected = status === 'connected';
-  const canSendChat = connected && Boolean(chatInput.trim());
+  const canSendChat =
+    connected && !sendingImage && Boolean(chatInput.trim() || (chatMode === 'image' && imageFile));
+  const clearImageFile = () => {
+    setImageFile(null);
+    if (imageFileInput.current) imageFileInput.current.value = '';
+  };
   const canManualSOS = connected && config.sosDetectionMode === 'manual';
   const canManualEOS = connected && config.eosDetectionMode === 'manual';
 
@@ -665,6 +675,7 @@ function ManualControls({
                 className={chatMode === mode ? 'segment selected' : 'segment'}
                 onClick={() => {
                   if (chatMode !== mode) {
+                    clearImageFile();
                     onChatModeChange?.(mode);
                   }
                 }}
@@ -806,25 +817,51 @@ function ManualControls({
               className="chat-message-input"
               aria-label="Image URL"
               value={chatInput}
-              onChange={(event) => onChatInputChange?.(event.target.value)}
+              onChange={(event) => {
+                clearImageFile();
+                onChatInputChange?.(event.target.value);
+              }}
               disabled={!connected}
               placeholder="https://example.com/image.png"
             />
           )}
+          {chatMode === 'image' && (
+            <label className="image-file-picker">
+              <span>Or choose an image file</span>
+              <input
+                ref={imageFileInput}
+                type="file"
+                accept={IMAGE_FILE_TYPES.join(',')}
+                disabled={!connected}
+                onChange={(event) => {
+                  const file = event.currentTarget.files?.[0] ?? null;
+                  setImageFile(file);
+                  if (file) onChatInputChange?.('');
+                }}
+              />
+            </label>
+          )}
           <button
             type="button"
-            onClick={() =>
-              onSendChat?.({
-                priority,
-                interruptable,
-                onListeningAction,
-                onThinkingAction,
-                onSpeakingAction,
-                ...(isMetadataEnabled && metadataKey.trim()
-                  ? { metadata: { [metadataKey.trim()]: metadataValue } }
-                  : {}),
-              })
-            }
+            onClick={async () => {
+              const isImage = chatMode === 'image';
+              if (isImage) setSendingImage(true);
+              try {
+                await onSendChat?.({
+                  priority,
+                  interruptable,
+                  onListeningAction,
+                  onThinkingAction,
+                  onSpeakingAction,
+                  ...(chatMode === 'image' && imageFile ? { imageFile } : {}),
+                  ...(isMetadataEnabled && metadataKey.trim()
+                    ? { metadata: { [metadataKey.trim()]: metadataValue } }
+                    : {}),
+                });
+              } finally {
+                if (isImage) setSendingImage(false);
+              }
+            }}
             disabled={!canSendChat}
           >
             Send
@@ -905,7 +942,7 @@ function Workspace({
   onCopyAgentId?: () => boolean | Promise<boolean>;
   onChatModeChange?: (mode: ChatMode) => void;
   onChatInputChange?: (value: string) => void;
-  onSendChat?: (options: MessageApiOptions) => void;
+  onSendChat?: (options: MessageApiOptions) => Promise<void>;
   onInterrupt?: () => void;
   onManualSOS?: () => void;
   onManualEOS?: () => void;
@@ -1439,7 +1476,7 @@ function Session({
       onChatModeChange={updateChatMode}
       onChatInputChange={setChatInput}
       onSendChat={(options) =>
-        void safeRun('Message submitted to RTM', async () => {
+        safeRun('Message submitted to RTM', async () => {
           const value = chatInput.trim();
           if (chatMode === 'text') {
             await aiRef.current?.chat(config.agentUserId, {
@@ -1452,13 +1489,20 @@ function Session({
           }
 
           if (chatMode === 'image') {
+            const ai = aiRef.current;
+            if (!ai) throw new Error('Start the Agent before sending an image.');
             const uuid = createMessageUuid();
-            await aiRef.current?.chat(config.agentUserId, {
+            const file = options.imageFile;
+            const source = file ? { base64: await encodeImageFile(file) } : { url: value };
+            if (aiRef.current !== ai) throw new Error('The Agent session ended.');
+            await ai.chat(config.agentUserId, {
               messageType: EChatMessageType.IMAGE,
               uuid,
-              url: value,
+              ...source,
             });
-            return { type: chatMode, uuid, url: value };
+            return file
+              ? { type: chatMode, uuid, filename: file.name }
+              : { type: chatMode, uuid, url: value };
           }
 
           if (chatMode === 'speak') {

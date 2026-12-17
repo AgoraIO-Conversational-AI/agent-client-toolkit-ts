@@ -4,11 +4,20 @@ Use this file for all version-to-version upgrade steps.
 
 ## Version index
 
+- [2.11.0 -> 2.11.1](#2110---2111)
 - [2.10.0 -> 2.11.0](#2100---2110)
 - [2.9.1 -> 2.10.0](#291---2100)
 - [2.9.0 -> 2.9.1](#290---291)
 - [1.2.x -> 2.9.0](#12x---290)
 - [1.1.x -> 1.2.0](#11x---120)
+
+---
+
+## 2.11.0 -> 2.11.1
+
+Upgrade `agora-agent-client-toolkit` and `agora-agent-client-toolkit-react`
+together if you use React. Existing receipt listeners receive the corrected
+image receipts without code or configuration changes.
 
 ---
 
